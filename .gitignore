@@ -98,6 +98,12 @@ celerybeat-schedule
 *.sage.py
 
 # Environments
+
+# Ruff
+.ruff_cache/
+
+# VS Code
+.vscode/
 .env
 .venv
 env/
