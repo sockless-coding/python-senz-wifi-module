@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 import respx
 from httpx import Response
@@ -274,3 +275,63 @@ class TestContextManager:
             result = await client.authenticate()
             assert result.is_success is True
             assert client._client is not None
+
+    async def test_context_manager_creates_and_closes_client(self):
+        async with AsyncSenzWifi("test@example.com", "password123") as client:
+            assert client._client is not None
+            assert client.httpx_client is None
+        # After exiting, the internally created client should be closed
+        assert client._client is None
+
+
+@pytest.mark.asyncio
+class TestHttpxClientInjection:
+    """Tests for passing an external httpx client (Home Assistant websession support)."""
+
+    async def test_accepts_httpx_client(self):
+        """Client should accept an external httpx.AsyncClient."""
+        async with httpx.AsyncClient() as external_client:
+            client = AsyncSenzWifi(
+                "test@example.com", "password123", httpx_client=external_client
+            )
+            assert client.httpx_client is external_client
+
+            async with client:
+                assert client._client is external_client
+
+    async def test_uses_httpx_client_for_requests(self):
+        """Client should use the injected httpx client for API requests."""
+        async with httpx.AsyncClient() as external_client:
+            client = AsyncSenzWifi(
+                "test@example.com", "password123", httpx_client=external_client
+            )
+            async with client:
+                result = await client.authenticate()
+                assert result.is_success is True
+
+    async def test_does_not_close_external_client(self):
+        """Client should not close an externally provided httpx client."""
+        async with httpx.AsyncClient() as external_client:
+            client = AsyncSenzWifi(
+                "test@example.com", "password123", httpx_client=external_client
+            )
+            async with client:
+                await client.authenticate()
+
+            # After exiting the context manager, the external client should still be open
+            assert external_client.is_closed is False
+
+    async def test_get_client_uses_httpx_client(self):
+        """_get_client should return the injected client without creating a new one."""
+        async with httpx.AsyncClient() as external_client:
+            client = AsyncSenzWifi(
+                "test@example.com", "password123", httpx_client=external_client
+            )
+            # Without entering context manager, _get_client should use httpx_client
+            retrieved = client._get_client()
+            assert retrieved is external_client
+
+    async def test_httpx_client_is_keyword_only(self):
+        """httpx_client should be a keyword-only argument."""
+        with pytest.raises(TypeError, match="positional argument"):
+            AsyncSenzWifi("test@example.com", "password123", None)

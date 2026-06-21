@@ -47,6 +47,8 @@ class AsyncSenzWifi:
         self,
         email: str,
         password: str,
+        *,
+        httpx_client: httpx.AsyncClient | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
@@ -55,11 +57,15 @@ class AsyncSenzWifi:
         Args:
             email: Account email
             password: Account password
+            httpx_client: Optional httpx AsyncClient to use for requests.
+                If provided, the client will not be closed on shutdown.
+                Useful for sharing a session (e.g., from Home Assistant).
             max_retries: Maximum number of retry attempts for failed requests
             timeout: Request timeout in seconds
         """
         self.email = email
         self.password = password
+        self.httpx_client = httpx_client
         self.max_retries = max_retries
         self.timeout = timeout
         self._session_id: str | None = None
@@ -71,20 +77,26 @@ class AsyncSenzWifi:
 
     async def __aenter__(self) -> AsyncSenzWifi:
         """Enter async context manager."""
-        self._client = httpx.AsyncClient(timeout=self.timeout)
+        if self.httpx_client is not None:
+            self._client = self.httpx_client
+        else:
+            self._client = httpx.AsyncClient(timeout=self.timeout)
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Exit async context manager."""
         await self.stop_monitoring()
-        if self._client:
+        if self._client and self.httpx_client is None:
             await self._client.aclose()
             self._client = None
 
     def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self.timeout)
+            if self.httpx_client is not None:
+                self._client = self.httpx_client
+            else:
+                self._client = httpx.AsyncClient(timeout=self.timeout)
         return self._client
 
     async def _request_with_retry(
@@ -398,15 +410,17 @@ class AsyncSenzWifi:
 
         try:
             timeout_config = httpx.Timeout(timeout, connect=10.0)
-            async with httpx.AsyncClient(timeout=timeout_config) as client:
-                response = await client.request("GET", url, params=params)
-                response.raise_for_status()
-                notification_data = response.json()
-                notification = Notification.from_dict(notification_data)
-                logger.info(
-                    f"Notification received: thermostat {notification.thermostat.serial_number}"
-                )
-                return notification
+            client = self._get_client()
+            response = await client.request(
+                "GET", url, params=params, timeout=timeout_config
+            )
+            response.raise_for_status()
+            notification_data = response.json()
+            notification = Notification.from_dict(notification_data)
+            logger.info(
+                f"Notification received: thermostat {notification.thermostat.serial_number}"
+            )
+            return notification
         except httpx.TimeoutException:
             logger.debug("Notification request timed out (no changes detected)")
             return None
